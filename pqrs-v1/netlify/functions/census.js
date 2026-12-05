@@ -59,7 +59,14 @@ exports.handler=async e=>{try{
  async function allUnits(){const rows=[];for(let offset=0;;offset+=200){const batch=check(await db.from('pq_units').select('id,tower,apartment').eq('org_id',org.id).order('id').range(offset,offset+199));rows.push(...batch);if(batch.length<200)return rows;}}
  if(b.action==='units_list'){
   const rows=await allUnits();const counts=new Map();for(const r of rows){const k=key(r.tower,r.apartment);counts.set(k,(counts.get(k)||0)+1)}
-  return reply(200,{items:rows.map(r=>({tower:r.tower,apartment:r.apartment,duplicate:counts.get(key(r.tower,r.apartment))>1,test:isTest(r.tower)})),total:rows.length,uniqueReal:new Set(rows.filter(r=>!isTest(r.tower)).map(r=>key(r.tower,r.apartment))).size});
+  const households=[];for(let offset=0;;offset+=200){const batch=check(await db.from('pq_households').select('unit_id,status').eq('org_id',org.id).order('id').range(offset,offset+199));households.push(...batch);if(batch.length<200)break;}
+  return reply(200,{items:rows.map(r=>({id:r.id,linked:households.some(h=>h.unit_id===r.id),census:households.some(h=>h.unit_id===r.id&&h.status==='aprobado')?'Aprobado':households.some(h=>h.unit_id===r.id&&h.status==='pendiente')?'Pendiente':'Sin censo activo',tower:r.tower,apartment:r.apartment,duplicate:counts.get(key(r.tower,r.apartment))>1,test:isTest(r.tower)})),total:rows.length,uniqueReal:new Set(rows.filter(r=>!isTest(r.tower)).map(r=>key(r.tower,r.apartment))).size});
+ }
+ if(b.action==='unit_manage'){
+  const rows=await allUnits(),old=rows.find(r=>r.id===b.id);if(!old||!['edit','delete'].includes(b.operation)|| (test?!isTest(old.tower):isTest(old.tower)))return reply(400,{error:'Unidad no editable en este entorno'});
+  const tower=normalize(b.tower,'tower'),apartment=normalize(b.apartment,'apartment');
+  if(b.operation==='edit'&&(!tower||!apartment||(test?!testUnit(tower,apartment):isTest(tower))||rows.some(r=>r.id!==old.id&&key(r.tower,r.apartment)===key(tower,apartment))))return reply(400,{error:'Unidad inválida o duplicada'});
+  const r=await db.rpc('pq_v12_unit_manage',{p_org:org.id,p_actor:user.id,p_id:old.id,p_action:b.operation,p_tower:tower||null,p_apartment:apartment||null});if(r.error)return reply(400,{error:'No se pudo modificar: unidad vinculada o duplicada'});return reply(200,{ok:true});
  }
  if(b.action==='units'){
   if(!Array.isArray(b.units)||b.units.length<1||b.units.length>600)return reply(400,{error:'Listado inválido'});
