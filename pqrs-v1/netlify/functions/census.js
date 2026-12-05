@@ -5,7 +5,10 @@ const clean=(v,n=120)=>typeof v==='string'?v.trim().slice(0,n):'';
 const reply=(statusCode,data)=>({statusCode,headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify(data)});
 const check=r=>{if(r.error)throw Error(r.error.message);return r.data};
 const uuid=x=>typeof x==='string'&&/^[a-f0-9-]{36}$/i.test(x);
-const preview=()=>process.env.CONTEXT==='deploy-preview';
+const preview=e=>process.env.CONTEXT==='deploy-preview'||/^deploy-preview-\d+--/i.test((e.headers?.host||e.headers?.Host||''));
+const normalize=(v,kind)=>clean(v,40).toUpperCase().replace(kind==='tower'?/^TORRE\s+/ : /^(?:APARTAMENTO|APTO\.?)\s+/, '').trim();
+const key=(t,a)=>JSON.stringify([normalize(t,'tower'),normalize(a,'apartment')]);
+const isTest=t=>normalize(t,'tower')==='PRUEBA';
 const testUnit=(t,a)=>t==='PRUEBA'&&a==='001';
 const emailOk=x=>/^\S+@\S+\.\S+$/.test(x)&&x.length<=254;
 const bands=['0-5','6-12','13-17','18-28','29-59','60+'];
@@ -18,7 +21,7 @@ exports.handler=async e=>{try{
  if(!b||typeof b!=='object')return reply(400,{error:'Solicitud inválida'});
  const db=createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SERVICE_ROLE_KEY,{auth:{persistSession:false}});
  const org=check(await db.from('pq_orgs').select('id,name').eq('slug',clean(b.org||'arboleda',80)).maybeSingle());if(!org)return reply(404,{error:'Organización no encontrada'});
- const test=preview();const policy=clean(process.env.CENSUS_POLICY_VERSION,80);const url=clean(process.env.CENSUS_POLICY_URL,1000);const enabled=test||(process.env.CENSUS_ENABLED==='true'&&policy&&/^https:\/\//i.test(url));
+ const test=preview(e);const policy=clean(process.env.CENSUS_POLICY_VERSION,80);const url=clean(process.env.CENSUS_POLICY_URL,1000);const enabled=test||(process.env.CENSUS_ENABLED==='true'&&policy&&/^https:\/\//i.test(url));
  const version=test?'PRUEBA-NO-DATOS-REALES':policy;
  if(b.action==='config')return reply(200,{name:org.name,enabled:!!enabled,test,policy:version,url:test?'':url});
  async function limit(key){return check(await db.rpc('pq_code_limit',{p_org:org.id,p_key:hash('census:'+key)}))}
@@ -35,8 +38,8 @@ exports.handler=async e=>{try{
    if(!h||(h.policy_version==='PRUEBA-NO-DATOS-REALES')!==test)return reply(400,{error:'Código inválido'});
    const r=await db.rpc('pq_v12_census_verify',{p_org:org.id,p_hash:hash(token)});if(r.error)return reply(400,{error:'Código vencido, utilizado o solicitud no vigente'});return reply(200,{ok:true});
   }
-  const tower=clean(b.tower,40).toUpperCase(), apartment=clean(b.apartment,40).toUpperCase();
-  if(test!==testUnit(tower,apartment))return reply(400,{error:test?'Usa únicamente PRUEBA / 001':'Unidad no válida'});
+  const tower=normalize(b.tower,'tower'), apartment=normalize(b.apartment,'apartment');
+  if(test?!testUnit(tower,apartment):isTest(tower))return reply(400,{error:test?'Usa únicamente PRUEBA / 001':'Unidad no válida'});
   const responsible=clean(b.responsible),email=clean(b.email,254).toLowerCase(),phone=clean(b.phone,40),tenure=clean(b.tenure,30);
   if(b.consent!==true||b.policy!==version||!responsible||!emailOk(email)||!phone||!['propietario','arrendatario','autorizado'].includes(tenure))return reply(400,{error:'Completa los datos y la autorización'});
   if(!await limit('email:'+email))return reply(429,{error:'Demasiadas solicitudes. Intenta más tarde.'});
@@ -53,11 +56,19 @@ exports.handler=async e=>{try{
  }
  const auth=(e.headers?.authorization||e.headers?.Authorization||'').replace(/^Bearer /,'');const {data:{user},error}=await db.auth.getUser(auth);if(error||!user)return reply(401,{error:'Inicia sesión'});
  const member=check(await db.from('pq_members').select('role').eq('org_id',org.id).eq('user_id',user.id).maybeSingle());if(member?.role!=='admin')return reply(403,{error:'Acceso exclusivo de administración'});
+ async function allUnits(){const rows=[];for(let offset=0;;offset+=200){const batch=check(await db.from('pq_units').select('id,tower,apartment').eq('org_id',org.id).order('id').range(offset,offset+199));rows.push(...batch);if(batch.length<200)return rows;}}
+ if(b.action==='units_list'){
+  const rows=await allUnits();const counts=new Map();for(const r of rows){const k=key(r.tower,r.apartment);counts.set(k,(counts.get(k)||0)+1)}
+  return reply(200,{items:rows.map(r=>({tower:r.tower,apartment:r.apartment,duplicate:counts.get(key(r.tower,r.apartment))>1,test:isTest(r.tower)})),total:rows.length,uniqueReal:new Set(rows.filter(r=>!isTest(r.tower)).map(r=>key(r.tower,r.apartment))).size});
+ }
  if(b.action==='units'){
   if(!Array.isArray(b.units)||b.units.length<1||b.units.length>600)return reply(400,{error:'Listado inválido'});
-  const rows=b.units.map(x=>({org_id:org.id,tower:clean(x.tower,40).toUpperCase(),apartment:clean(x.apartment,40).toUpperCase()}));
-  if(rows.some(x=>!x.tower||!x.apartment||test!==testUnit(x.tower,x.apartment)))return reply(400,{error:test?'Solo se permite PRUEBA / 001 en esta vista':'No se permiten unidades de prueba'});
-  check(await db.from('pq_units').upsert(rows,{onConflict:'org_id,tower,apartment',ignoreDuplicates:true}));return reply(200,{ok:true});
+  const rows=b.units.map(x=>({org_id:org.id,tower:normalize(x?.tower,'tower'),apartment:normalize(x?.apartment,'apartment')}));
+  if(rows.some(x=>!x.tower||!x.apartment||(test?!testUnit(x.tower,x.apartment):isTest(x.tower))))return reply(400,{error:test?'Solo se permite PRUEBA / 001 en esta vista':'No se permiten unidades de prueba'});
+  const existing=new Set((await allUnits()).map(x=>key(x.tower,x.apartment)));const pending=[];let skipped=0;
+  for(const r of rows){const k=key(r.tower,r.apartment);if(existing.has(k)){skipped++;continue;}existing.add(k);pending.push(r);}
+  const inserted=pending.length?check(await db.from('pq_units').upsert(pending,{onConflict:'org_id,tower,apartment',ignoreDuplicates:true}).select('id')):[];
+  return reply(200,{ok:true,added:inserted.length,skipped:skipped+pending.length-inserted.length});
  }
  if(b.action==='list'){
   const page=Math.min(1000,Math.max(0,Number.isInteger(b.page)?b.page:0));const status=['pendiente','aprobado','rechazado','sustituido'].includes(b.status)?b.status:'pendiente';
