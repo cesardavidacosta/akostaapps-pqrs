@@ -10,7 +10,7 @@ exports.handler=async e=>{try{
  if(e.httpMethod!=='POST')return reply(405,{error:'Método no permitido'});
  if((e.body||'').length>4200000)return reply(413,{error:'Archivo demasiado grande'});
  // Esta entrega habilita exclusivamente recursos ficticios en Deploy Preview.
- if(process.env.CONTEXT!=='deploy-preview')return reply(503,{error:'Agendas aún no habilitadas para producción'});
+ if(process.env.ARBOLEDA_AGENDAS_PREVIEW!=='true')return reply(503,{error:'Agendas aún no habilitadas para producción'});
  const b=JSON.parse(e.body||'{}'),db=createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SERVICE_ROLE_KEY,{auth:{persistSession:false}});
  const org=check(await db.from('pq_orgs').select('id').eq('slug',clean(b.org||'arboleda',80)).maybeSingle());if(!org)return reply(404,{error:'Organización no encontrada'});
  const resources=check(await db.from('pq_resources').select('id,kind,name,enabled').eq('org_id',org.id).in('name',['PRUEBA Salón social','PRUEBA Trasteos']));
