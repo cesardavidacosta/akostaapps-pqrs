@@ -1,3 +1,4 @@
+const {code8,codeHash,htmlMail}=require('../lib/institutional');
 const {createClient}=require('@supabase/supabase-js');
 const crypto=require('node:crypto');
 const hash=s=>crypto.createHash('sha256').update(s).digest('hex');
@@ -12,7 +13,7 @@ const isTest=t=>normalize(t,'tower')==='PRUEBA';
 const testUnit=(t,a)=>t==='PRUEBA'&&a==='001';
 const emailOk=x=>/^\S+@\S+\.\S+$/.test(x)&&x.length<=254;
 const bands=['0-5','6-12','13-17','18-28','29-59','60+'];
-async function send(to,subject,text){if(!process.env.RESEND_API_KEY||!process.env.MAIL_FROM)return false;try{const r=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:process.env.MAIL_FROM,to:[to],subject,text})});return r.ok}catch{return false}}
+async function send(to,subject,text){if(!process.env.RESEND_API_KEY||!process.env.MAIL_FROM)return false;try{const r=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:process.env.MAIL_FROM,to:[to],subject,text,html:htmlMail(subject,text)})});return r.ok}catch{return false}}
 exports.handler=async e=>{try{
  if(e.httpMethod!=='POST')return reply(405,{error:'Método no permitido'});
  if(!process.env.SUPABASE_URL||!process.env.SUPABASE_SERVICE_ROLE_KEY)return reply(503,{error:'Servicio no configurado'});
@@ -30,13 +31,15 @@ exports.handler=async e=>{try{
   const ip=e.headers?.['x-nf-client-connection-ip'];if(!ip)return reply(503,{error:'Verificación temporalmente no disponible'});
   if(!await limit(b.action+':ip:'+ip))return reply(429,{error:'Demasiados intentos. Intenta en 15 minutos.'});
   if(b.action==='verify'){
-   const token=clean(b.token,100);if(!/^[a-f0-9]{64}$/.test(token))return reply(400,{error:'Código inválido'});
+   const token=clean(b.token,8),email=clean(b.email,254).toLowerCase();if(!emailOk(email)||typeof b.token!=='string'||!/^\d{8}$/.test(b.token.trim()))return reply(400,{error:'Código inválido'});
+   if(!await limit('verify:email:'+email))return reply(429,{error:'Demasiados intentos. Intenta en 15 minutos.'});
+   const digest=codeHash(org.id,'census',email,token);
    // En preview solo se pueden confirmar solicitudes de prueba; en producción solo las reales.
-   const t=check(await db.from('pq_service_tokens').select('entity_id').eq('org_id',org.id).eq('token_hash',hash(token)).eq('purpose','census').maybeSingle());
+   const t=check(await db.from('pq_service_tokens').select('entity_id').eq('org_id',org.id).eq('token_hash',digest).eq('purpose','census').maybeSingle());
    if(!t)return reply(400,{error:'Código inválido o vencido'});
-   const h=check(await db.from('pq_households').select('policy_version').eq('org_id',org.id).eq('id',t.entity_id).maybeSingle());
-   if(!h||(h.policy_version==='PRUEBA-NO-DATOS-REALES')!==test)return reply(400,{error:'Código inválido'});
-   const r=await db.rpc('pq_v12_census_verify',{p_org:org.id,p_hash:hash(token)});if(r.error)return reply(400,{error:'Código vencido, utilizado o solicitud no vigente'});return reply(200,{ok:true});
+   const h=check(await db.from('pq_households').select('policy_version,email').eq('org_id',org.id).eq('id',t.entity_id).maybeSingle());
+   if(!h||h.email.toLowerCase()!==email||(h.policy_version==='PRUEBA-NO-DATOS-REALES')!==test)return reply(400,{error:'Código inválido'});
+   const r=await db.rpc('pq_v12_census_verify',{p_org:org.id,p_hash:digest});if(r.error)return reply(400,{error:'Código vencido, utilizado o solicitud no vigente'});return reply(200,{ok:true});
   }
   const tower=normalize(b.tower,'tower'), apartment=normalize(b.apartment,'apartment');
   if(test?!testUnit(tower,apartment):isTest(tower))return reply(400,{error:test?'Usa únicamente PRUEBA / 001':'Unidad no válida'});
@@ -50,8 +53,8 @@ exports.handler=async e=>{try{
   if(vehicles.some(x=>!['automovil','moto','otro'].includes(x.kind)||!/^[A-Z0-9]{3,12}$/.test(x.plate))||new Set(vehicles.map(x=>x.plate)).size!==vehicles.length)return reply(400,{error:'Revisa las placas y tipos de vehículos'});
   const pets=b.pets.map(x=>({kind:clean(x.kind,20),name:clean(x.name,80)||null}));if(pets.some(x=>!['perro','gato','otro'].includes(x.kind)))return reply(400,{error:'Revisa las mascotas'});
   const unit=check(await db.from('pq_units').select('id').eq('org_id',org.id).eq('tower',tower).eq('apartment',apartment).maybeSingle());if(!unit)return reply(400,{error:'Unidad no disponible. Contacta administración.'});
-  const token=crypto.randomBytes(32).toString('hex');const r=await db.rpc('pq_v12_census_submit',{p_org:org.id,p_unit:unit.id,p_data:{responsible,email,phone,tenure,people,vehicles,pets},p_hash:hash(token),p_policy:version});if(r.error)return reply(400,{error:'No se pudo registrar. Comprueba los datos o contacta administración.'});
-  const sent=await send(email,'Confirma tu registro poblacional',`Copia este código privado en el formulario de registro poblacional: ${token}\nVálido por 30 minutos. No lo compartas. La administración deberá revisar tu registro.`);
+  const token=code8();const r=await db.rpc('pq_v12_census_submit',{p_org:org.id,p_unit:unit.id,p_data:{responsible,email,phone,tenure,people,vehicles,pets},p_hash:codeHash(org.id,'census',email,token),p_policy:version});if(r.error)return reply(400,{error:'No se pudo registrar. Comprueba los datos o contacta administración.'});
+  const sent=await send(email,'Confirma tu registro poblacional',`Confirma tu correo para continuar con el registro poblacional.\nCódigo privado: ${token}\nVálido por 15 minutos y de un solo uso. No lo compartas.\nLa administración deberá revisar tu registro.`);
   return reply(200,{sent});
  }
  const auth=(e.headers?.authorization||e.headers?.Authorization||'').replace(/^Bearer /,'');const {data:{user},error}=await db.auth.getUser(auth);if(error||!user)return reply(401,{error:'Inicia sesión'});

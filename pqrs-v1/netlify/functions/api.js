@@ -1,3 +1,4 @@
+const {htmlMail}=require('../lib/institutional');
 const {createClient}=require('@supabase/supabase-js');
 const crypto=require('node:crypto'); const QR=require('qrcode');
 const newCode=()=>String(crypto.randomInt(0,100000000)).padStart(8,'0');
@@ -15,7 +16,7 @@ const b=JSON.parse(e.body||'{}'); const action=b.action;
 const org=check(await db.from('pq_orgs').select('*').eq('slug',clean(b.org||'arboleda',80)).maybeSingle()); if(!org)return reply(404,{error:'Organización no encontrada'});
 const base=(process.env.SITE_URL||process.env.URL||'').replace(/\/$/,'');
 const tracking=t=>`${base}/?org=${encodeURIComponent(org.slug)}#seguimiento=${t}`;
-async function mail(id,to,subject,message){if(!to)return 'omitida';let state='no configurada',detail='';try{if(process.env.RESEND_API_KEY&&process.env.MAIL_FROM){const r=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:process.env.MAIL_FROM,to:[to],subject,text:message})});state=r.ok?'aceptada por proveedor':'error';if(!r.ok)detail=String(r.status);}}catch(err){state='error';detail='Error de conexión';}await db.from('pq_mail').insert({case_id:id,recipient:to,subject,state,detail});return state;}
+async function mail(id,to,subject,message){if(!to)return 'omitida';let state='no configurada',detail='';try{if(process.env.RESEND_API_KEY&&process.env.MAIL_FROM){const r=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:process.env.MAIL_FROM,to:[to],subject,text:message,html:htmlMail(subject,message)})});state=r.ok?'aceptada por proveedor':'error';if(!r.ok)detail=String(r.status);}}catch(err){state='error';detail='Error de conexión';}await db.from('pq_mail').insert({case_id:id,recipient:to,subject,state,detail});return state;}
 const bucket=db.storage.from('pq-private');
 async function signed(path){return check(await bucket.createSignedUrl(path,120)).signedUrl;}
 function fileData(f, pdf=false){
